@@ -20,6 +20,8 @@ jobs:
 
       - name: Fetch latest data
         run: ./update-data.sh
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
 
       - name: Commit and push if changed
         run: |

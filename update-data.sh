@@ -16,7 +16,7 @@ POLL_FILE="$SCRIPT_DIR/president.csv"
 ECON_FILE="$SCRIPT_DIR/economic.csv"
 POLL_URL="https://www.nytimes.com/newsgraphics/polls/approval/president.csv"
 RACE_URL="https://www.nytimes.com/newsgraphics/polls"
-FRED_URL="https://fred.stlouisfed.org/graph/fredgraph.csv"
+FRED_URL="https://api.stlouisfed.org/fred/series/observations"
 QUIET="${1:-}"
 
 log() {
@@ -35,7 +35,7 @@ download() {
     --write-out '%{http_code}' --output "$target" "$url")
 
   if [[ "$http_code" != "200" ]]; then
-    log "ERROR: HTTP $http_code from $url"
+    log "ERROR: HTTP $http_code from ${url%%\?*}"
     exit 1
   fi
 }
@@ -89,21 +89,29 @@ printf 'date,series,value\n' > "$econ_tmp"
 start_date=$(date -d '15 months ago' +%F)
 series_ids=(SP500 NASDAQCOM DJIA CPIAUCSL PAYEMS GASREGW BOPGSTB)
 
-for series_id in "${series_ids[@]}"; do
-  series_tmp="$TMP_DIR/$series_id.csv"
-  download "$FRED_URL?id=$series_id&cosd=$start_date" "$series_tmp"
+if [[ -z "${FRED_API_KEY:-}" ]]; then
+  echo "ERROR: FRED_API_KEY is not set (get a free key at https://fredaccount.stlouisfed.org/apikeys)" >&2
+  exit 1
+fi
 
-  if ! head -n 1 "$series_tmp" | grep -q "$series_id"; then
+for series_id in "${series_ids[@]}"; do
+  series_tmp="$TMP_DIR/$series_id.json"
+  download "$FRED_URL?series_id=$series_id&observation_start=$start_date&file_type=json&api_key=$FRED_API_KEY" "$series_tmp"
+
+  if ! python3 -I - "$series_id" "$series_tmp" >> "$econ_tmp" <<'PY'
+import json, sys
+series, path = sys.argv[1], sys.argv[2]
+with open(path) as f:
+    observations = json.load(f)["observations"]
+for obs in observations:
+    value = obs.get("value", "")
+    if value not in ("", "."):
+        print(f"{obs['date']},{series},{value}")
+PY
+  then
     log "ERROR: FRED response for $series_id looks malformed; keeping the existing cache"
     exit 1
   fi
-
-  awk -F, -v series="$series_id" '
-    NR > 1 {
-      gsub(/\r/, "", $2)
-      if ($2 != "" && $2 != ".") print $1 "," series "," $2
-    }
-  ' "$series_tmp" >> "$econ_tmp"
 done
 
 if [[ $(wc -l < "$econ_tmp") -lt 50 ]]; then
